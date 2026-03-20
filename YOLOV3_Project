@@ -1,0 +1,217 @@
+# Import libraries
+import cv2
+import numpy as np
+import time
+import csv
+import os
+
+# Load YOLOv3 model (your existing file names)
+net = cv2.dnn.readNet("yolov3.weights", "yolov3.cfg")
+
+# Load class labels
+with open("coco.names", "r") as f:
+    classes = [line.strip() for line in f.readlines()]
+
+# Get output layer names (FIXED: flatten indices for OpenCV 4+)
+layer_names = net.getLayerNames()
+output_layers = [layer_names[i - 1] for i in net.getUnconnectedOutLayers().flatten()]
+
+# Assign random colors for each class
+colors = np.random.uniform(0, 255, size=(len(classes), 3))
+
+# User input option
+print("Select input type")
+print("1. Image")
+print("2. Video")
+print("3. Camera (Live)")
+choice = input("Enter choice (1/2/3): ")
+
+video_mode = False
+cap    = None
+writer = None
+
+if choice == "1":
+    image_path = input("Enter image path: ")
+    frame = cv2.imread(image_path)
+    if frame is None:
+        print("Error: Could not load image.")
+        exit()
+    # Save BEFORE image
+    cv2.imwrite("before.jpg", frame)
+
+elif choice == "2":
+    video_path = input("Enter video path: ")
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        print("Error: Could not open video.")
+        exit()
+    video_mode = True
+
+    frame_width  = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    frame_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    src_fps      = int(cap.get(cv2.CAP_PROP_FPS)) or 30
+    fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+    writer = cv2.VideoWriter("output.mp4", fourcc, src_fps, (frame_width, frame_height))
+
+elif choice == "3":
+    cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    if not cap.isOpened():
+        print("Error: Could not access camera.")
+        exit()
+    video_mode = True
+
+    frame_width  = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    frame_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    src_fps      = cap.get(cv2.CAP_PROP_FPS)
+    src_fps      = src_fps if src_fps > 0 else 20
+
+    save_path = os.path.abspath("output.mp4")
+    fourcc    = cv2.VideoWriter_fourcc(*'mp4v')
+    writer    = cv2.VideoWriter(save_path, fourcc, src_fps, (frame_width, frame_height))
+
+    if not writer.isOpened():
+        print(f"Error: Could not create output video at {save_path}")
+        exit()
+
+    print(f"Recording webcam → saving to: {save_path}")
+    print("Press ESC or Q to stop recording and save.")
+
+else:
+    print("Invalid Choice")
+    exit()
+
+# ── CSV log setup ──────────────────────────────────────────────
+csv_path   = "detection_log.csv"
+csv_file   = open(csv_path, "w", newline="")
+csv_writer = csv.writer(csv_file)
+csv_writer.writerow(["Timestamp", "Frame", "Object", "Count"])  # header
+print(f"Detection log will be saved to: {os.path.abspath(csv_path)}")
+
+# NEW: global cumulative counter
+global_counts = {}
+# ──────────────────────────────────────────────────────────────
+
+font            = cv2.FONT_HERSHEY_PLAIN
+starting_time   = time.time()
+frame_id        = 0
+last_print_time = 0
+
+# Processing loop
+while True:
+    if video_mode:
+        ret, frame = cap.read()
+        if not ret or frame is None:
+            print("End of stream / no frame captured.")
+            break
+
+    frame_id += 1
+    height, width, channels = frame.shape
+
+    # Detect objects
+    blob = cv2.dnn.blobFromImage(frame, 0.00392, (416, 416), (0, 0, 0), True, crop=False)
+    net.setInput(blob)
+    layer_outs = net.forward(output_layers)
+
+    class_ids     = []
+    confidences   = []
+    boxes         = []
+    object_counts = {}
+
+    for layer_out in layer_outs:
+        for detection in layer_out:
+            scores = detection[5:]
+            if len(scores) == 0:
+                continue
+            class_id = np.argmax(scores)
+            if class_id >= len(classes):
+                continue
+            confidence = scores[class_id]
+
+            if confidence > 0.3:
+                center_x = int(detection[0] * width)
+                center_y = int(detection[1] * height)
+                w = int(detection[2] * width)
+                h = int(detection[3] * height)
+                x = int(center_x - w / 2)
+                y = int(center_y - h / 2)
+
+                boxes.append([x, y, w, h])
+                confidences.append(float(confidence))
+                class_ids.append(class_id)
+
+    # Non-Maximum Suppression
+    indexes = cv2.dnn.NMSBoxes(boxes, confidences, 0.4, 0.6)
+    indexes = indexes.flatten() if len(indexes) > 0 else []
+
+    # Draw detections
+    for i in range(len(boxes)):
+        if i in indexes:
+            x, y, w, h = boxes[i]
+            label      = str(classes[class_ids[i]])
+            confidence = confidences[i]
+            color      = colors[class_ids[i]]
+
+            cv2.rectangle(frame, (x, y), (x + w, y + h), color, 2)
+            cv2.putText(frame, f"{label} {round(confidence, 2)}", (x, y + 30),
+                        font, 1, (255, 255, 255), 2)
+            object_counts[label] = object_counts.get(label, 0) + 1
+
+    # Update global cumulative counts
+    for obj, count in object_counts.items():
+        global_counts[obj] = global_counts.get(obj, 0) + count
+
+    # Display object counts
+    y_offset = 50
+    for obj, count in object_counts.items():
+        cv2.putText(frame, f"{obj}: {count}", (10, y_offset), font, 2, (0, 255, 0), 2)
+        y_offset += 30
+
+    # FPS overlay
+    elapsed_time = time.time() - starting_time
+    display_fps  = frame_id / elapsed_time
+    cv2.putText(frame, f"FPS: {round(display_fps, 2)}", (10, y_offset), font, 2, (0, 0, 255), 1)
+
+    # Console output throttled
+    now = time.time()
+    if now - last_print_time >= 1.0:
+        print(f"[Frame {frame_id}] FPS: {round(display_fps, 2)} | Objects: {object_counts}")
+        last_print_time = now
+
+    # Write detections to CSV
+    timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    if object_counts:
+        for obj, count in object_counts.items():
+            csv_writer.writerow([timestamp, frame_id, obj, count])
+    else:
+        csv_writer.writerow([timestamp, frame_id, "none", 0])
+
+    cv2.imshow("YOLO Object Detection", frame)
+
+    if video_mode and writer is not None:
+        writer.write(frame)
+    elif not video_mode:
+        cv2.imwrite("output.jpg", frame)
+        print("Saved output as output.jpg")
+
+    key = cv2.waitKey(1 if video_mode else 0)
+    if key == 27 or key & 0xFF == ord('q'):
+        break
+
+    if not video_mode:
+        break
+
+# ── Cleanup ────────────────────────────────────────────────────────────────────
+csv_file.close()
+print(f"\nDetection log saved  →  {os.path.abspath(csv_path)}")
+if video_mode:
+    print("Video saved          →  output.mp4")
+
+print("\nCumulative detections across all frames:")
+for obj, total in global_counts.items():
+    print(f"{obj}: {total}")
+
+if cap is not None:
+    cap.release()
+if writer is not None:
+    writer.release()
+cv2.destroyAllWindows()
