@@ -1,4 +1,4 @@
-Here’s a complete README.md in one block that you can copy directly into your GitHub repo. It’s tailored for your YOLOv3 project and includes setup, usage, outputs, and notes:
+
 # YOLOv3 Object Detection
 
 This project demonstrates **object detection** using the YOLOv3 deep learning model with OpenCV’s DNN module. It supports detection on images, videos, and live webcam feeds, and logs detections to CSV files for analysis.
