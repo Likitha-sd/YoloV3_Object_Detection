@@ -61,8 +61,3 @@ __pycache__/
 [Looks like the result wasn't safe to show. Let's switch things up and try something else!]After detection:
 [Looks like the result wasn't safe to show. Let's switch things up and try something else!]
 ---
-
-This README will make your repo look professional and self‑explanatory.  
-
-👉 Do you want me to also add a **section on enabling GPU acceleration** (CUDA backend in OpenCV) so people with NVIDIA GPUs can run your project much faster?
-
